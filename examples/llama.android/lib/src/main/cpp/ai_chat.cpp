@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <initializer_list>
 #include <sampling.h>
 
 #include "logging.h"
@@ -54,7 +55,7 @@ static std::string sanitize_native_log(const char * text) {
     for (const char * prefix : {"/data/", "/storage/", "/sdcard/"}) {
         size_t pos = 0;
         while ((pos = line.find(prefix, pos)) != std::string::npos) {
-            const size_t end = line.find_first_of(" \\t\\r\\n", pos);
+            const size_t end = line.find_first_of(" \t\r\n", pos);
             line.replace(pos, (end == std::string::npos ? line.size() : end) - pos, "<local-path>");
             pos += sizeof("<local-path>") - 1;
         }
@@ -70,12 +71,13 @@ static void aichat_diagnostics_log_callback(enum ggml_log_level level, const cha
     if (g_native_log_path.empty()) return;
     FILE * file = std::fopen(g_native_log_path.c_str(), "ab");
     if (!file) return;
+    std::fseek(file, 0, SEEK_END);
     const long current_size = std::ftell(file);
     if (current_size < 0 || static_cast<size_t>(current_size) + safe_text.size() > NATIVE_LOG_MAX_BYTES) {
         std::fclose(file);
         file = std::fopen(g_native_log_path.c_str(), "wb");
         if (!file) return;
-        static constexpr char marker[] = "[native log rotated: size limit reached]\\n";
+        static constexpr char marker[] = "[native log rotated: size limit reached]\n";
         std::fwrite(marker, 1, sizeof(marker) - 1, file);
     }
     std::fwrite(safe_text.data(), 1, safe_text.size(), file);

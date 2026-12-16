@@ -69,8 +69,8 @@ internal class InferenceEngineImpl private constructor(
                 try {
                     Log.i(TAG, "Instantiating InferenceEngineImpl,,,")
                     val diagnosticsDir = File(context.filesDir, "diagnostics").apply { mkdirs() }
-                val nativeLogFile = File(diagnosticsDir, "llama-native.log")
-                InferenceEngineImpl(nativeLibDir, nativeLogFile.absolutePath).also { instance = it }
+                    val nativeLogFile = File(diagnosticsDir, "llama-native.log")
+                    InferenceEngineImpl(nativeLibDir, nativeLogFile.absolutePath).also { instance = it }
                 } catch (e: UnsatisfiedLinkError) {
                     Log.e(TAG, "Failed to load native library from $nativeLibDir", e)
                     throw e
