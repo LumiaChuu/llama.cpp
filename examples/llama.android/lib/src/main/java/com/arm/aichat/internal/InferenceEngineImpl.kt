@@ -82,10 +82,7 @@ internal class InferenceEngineImpl private constructor(
      * @see ai_chat.cpp
      */
     @FastNative
-    private external fun setNativeLogFile(path: String)
-
-    @FastNative
-    private external fun init(nativeLibDir: String)
+    private external fun init(nativeLibDir: String, nativeLogFilePath: String)
 
     @FastNative
     private external fun load(modelPath: String): Int
@@ -138,8 +135,7 @@ internal class InferenceEngineImpl private constructor(
                 _state.value = InferenceEngine.State.Initializing
                 Log.i(TAG, "Loading native library...")
                 System.loadLibrary("ai-chat")
-                setNativeLogFile(nativeLogFilePath)
-                init(nativeLibDir)
+                init(nativeLibDir, nativeLogFilePath)
                 _state.value = InferenceEngine.State.Initialized
                 Log.i(TAG, "Native library loaded! System info: \n${systemInfo()}")
 
