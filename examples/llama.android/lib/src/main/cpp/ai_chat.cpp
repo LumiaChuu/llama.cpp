@@ -4,6 +4,10 @@
 #include <cmath>
 #include <string>
 #include <unistd.h>
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
 #include <sampling.h>
 
 #include "logging.h"
@@ -39,11 +43,64 @@ static common_batch                       g_batch;
 static common_chat_templates_ptr          g_chat_templates;
 static common_sampler                   * g_sampler;
 
+/** Capture llama.cpp diagnostics only during model loading. */
+static constexpr size_t NATIVE_LOG_MAX_BYTES = 512 * 1024;
+static std::mutex g_native_log_mutex;
+static std::string g_native_log_path;
+static std::atomic<bool> g_capture_native_logs{false};
+
+static std::string sanitize_native_log(const char * text) {
+    std::string line = text ? text : "";
+    for (const char * prefix : {"/data/", "/storage/", "/sdcard/"}) {
+        size_t pos = 0;
+        while ((pos = line.find(prefix, pos)) != std::string::npos) {
+            const size_t end = line.find_first_of(" \\t\\r\\n", pos);
+            line.replace(pos, (end == std::string::npos ? line.size() : end) - pos, "<local-path>");
+            pos += sizeof("<local-path>") - 1;
+        }
+    }
+    return line;
+}
+
+static void aichat_diagnostics_log_callback(enum ggml_log_level level, const char * text, void * user) {
+    aichat_android_log_callback(level, text, user);
+    if (!g_capture_native_logs.load(std::memory_order_relaxed) || !text) return;
+    const std::string safe_text = sanitize_native_log(text);
+    std::lock_guard<std::mutex> lock(g_native_log_mutex);
+    if (g_native_log_path.empty()) return;
+    FILE * file = std::fopen(g_native_log_path.c_str(), "ab");
+    if (!file) return;
+    const long current_size = std::ftell(file);
+    if (current_size < 0 || static_cast<size_t>(current_size) + safe_text.size() > NATIVE_LOG_MAX_BYTES) {
+        std::fclose(file);
+        file = std::fopen(g_native_log_path.c_str(), "wb");
+        if (!file) return;
+        static constexpr char marker[] = "[native log rotated: size limit reached]\\n";
+        std::fwrite(marker, 1, sizeof(marker) - 1, file);
+    }
+    std::fwrite(safe_text.data(), 1, safe_text.size(), file);
+    std::fflush(file);
+    std::fclose(file);
+}
+
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_setNativeLogFile(JNIEnv *env, jobject, jstring jpath) {
+    const char * path = env->GetStringUTFChars(jpath, nullptr);
+    if (!path) return;
+    {
+        std::lock_guard<std::mutex> lock(g_native_log_mutex);
+        g_native_log_path.assign(path);
+    }
+    env->ReleaseStringUTFChars(jpath, path);
+}
+
 extern "C"
 JNIEXPORT void JNICALL
 Java_com_arm_aichat_internal_InferenceEngineImpl_init(JNIEnv *env, jobject /*unused*/, jstring nativeLibDir) {
     // Set llama log handler to Android
-    llama_log_set(aichat_android_log_callback, nullptr);
+    llama_log_set(aichat_diagnostics_log_callback, nullptr);
 
     // Loading all CPU backend variants
     const auto *path_to_backend = env->GetStringUTFChars(nativeLibDir, 0);
@@ -64,7 +121,9 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_load(JNIEnv *env, jobject, jstr
     const auto *model_path = env->GetStringUTFChars(jmodel_path, 0);
     LOGd("%s: Loading model from: \n%s\n", __func__, model_path);
 
+    g_capture_native_logs.store(true, std::memory_order_relaxed);
     auto *model = llama_model_load_from_file(model_path, model_params);
+    g_capture_native_logs.store(false, std::memory_order_relaxed);
     env->ReleaseStringUTFChars(jmodel_path, model_path);
     if (!model) {
         return 1;

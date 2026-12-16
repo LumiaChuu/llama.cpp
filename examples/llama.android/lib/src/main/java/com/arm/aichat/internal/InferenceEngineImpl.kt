@@ -44,7 +44,8 @@ import java.io.IOException
  * @see ai_chat.cpp for the native implementation details
  */
 internal class InferenceEngineImpl private constructor(
-    private val nativeLibDir: String
+    private val nativeLibDir: String,
+    private val nativeLogFilePath: String
 ) : InferenceEngine {
 
     companion object {
@@ -67,7 +68,9 @@ internal class InferenceEngineImpl private constructor(
 
                 try {
                     Log.i(TAG, "Instantiating InferenceEngineImpl,,,")
-                    InferenceEngineImpl(nativeLibDir).also { instance = it }
+                    val diagnosticsDir = File(context.filesDir, "diagnostics").apply { mkdirs() }
+                val nativeLogFile = File(diagnosticsDir, "llama-native.log")
+                InferenceEngineImpl(nativeLibDir, nativeLogFile.absolutePath).also { instance = it }
                 } catch (e: UnsatisfiedLinkError) {
                     Log.e(TAG, "Failed to load native library from $nativeLibDir", e)
                     throw e
@@ -79,6 +82,9 @@ internal class InferenceEngineImpl private constructor(
      * JNI methods
      * @see ai_chat.cpp
      */
+    @FastNative
+    private external fun setNativeLogFile(path: String)
+
     @FastNative
     private external fun init(nativeLibDir: String)
 
@@ -133,6 +139,7 @@ internal class InferenceEngineImpl private constructor(
                 _state.value = InferenceEngine.State.Initializing
                 Log.i(TAG, "Loading native library...")
                 System.loadLibrary("ai-chat")
+                setNativeLogFile(nativeLogFilePath)
                 init(nativeLibDir)
                 _state.value = InferenceEngine.State.Initialized
                 Log.i(TAG, "Native library loaded! System info: \n${systemInfo()}")
