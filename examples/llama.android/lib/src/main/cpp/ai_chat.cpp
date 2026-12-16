@@ -88,19 +88,17 @@ static void aichat_diagnostics_log_callback(enum ggml_log_level level, const cha
 
 extern "C"
 JNIEXPORT void JNICALL
-Java_com_arm_aichat_internal_InferenceEngineImpl_setNativeLogFile(JNIEnv *env, jobject, jstring jpath) {
-    const char * path = env->GetStringUTFChars(jpath, nullptr);
-    if (!path) return;
-    {
-        std::lock_guard<std::mutex> lock(g_native_log_mutex);
-        g_native_log_path.assign(path);
+Java_com_arm_aichat_internal_InferenceEngineImpl_init(JNIEnv *env, jobject /*unused*/, jstring nativeLibDir, jstring nativeLogFilePath) {
+    // Configure the private diagnostics file before registering the callback.
+    const char * log_path = env->GetStringUTFChars(nativeLogFilePath, nullptr);
+    if (log_path) {
+        {
+            std::lock_guard<std::mutex> lock(g_native_log_mutex);
+            g_native_log_path.assign(log_path);
+        }
+        env->ReleaseStringUTFChars(nativeLogFilePath, log_path);
     }
-    env->ReleaseStringUTFChars(jpath, path);
-}
 
-extern "C"
-JNIEXPORT void JNICALL
-Java_com_arm_aichat_internal_InferenceEngineImpl_init(JNIEnv *env, jobject /*unused*/, jstring nativeLibDir) {
     // Set llama log handler to Android
     llama_log_set(aichat_diagnostics_log_callback, nullptr);
 
