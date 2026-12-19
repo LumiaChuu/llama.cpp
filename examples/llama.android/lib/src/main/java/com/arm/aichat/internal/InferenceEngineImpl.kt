@@ -104,6 +104,12 @@ internal class InferenceEngineImpl private constructor(
     private external fun generateNextToken(): String?
 
     @FastNative
+    private external fun nativeCancelGeneration()
+
+    @FastNative
+    private external fun nativeResetConversation(): Int
+
+    @FastNative
     private external fun unload()
 
     @FastNative
@@ -197,6 +203,7 @@ internal class InferenceEngineImpl private constructor(
             }
 
             Log.i(TAG, "Sending system prompt...")
+            _cancelGeneration = false
             _readyForSystemPrompt = false
             _state.value = InferenceEngine.State.ProcessingSystemPrompt
             processSystemPrompt(prompt).let { result ->
@@ -209,6 +216,58 @@ internal class InferenceEngineImpl private constructor(
             }
             Log.i(TAG, "System prompt processed! Awaiting user prompt...")
             _state.value = InferenceEngine.State.ModelReady
+        }
+
+    /**
+     * Replaces the system prompt on an already loaded model, resetting the KV
+     * cache and conversation transcript without re-reading model weights.
+     */
+    override suspend fun replaceSystemPrompt(systemPrompt: String) =
+        withContext(llamaDispatcher) {
+            require(systemPrompt.isNotBlank()) { "Cannot process empty system prompt!" }
+            check(_state.value is InferenceEngine.State.ModelReady) {
+                "Cannot replace system prompt in ${_state.value.javaClass.simpleName}!"
+            }
+            try {
+                Log.i(TAG, "Replacing system prompt...")
+                _cancelGeneration = false
+                _readyForSystemPrompt = false
+                _state.value = InferenceEngine.State.ProcessingSystemPrompt
+                val result = processSystemPrompt(systemPrompt)
+                if (result != 0) {
+                    throw IllegalStateException("Failed to process system prompt: $result")
+                }
+                _state.value = InferenceEngine.State.ModelReady
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to replace system prompt", e)
+                _state.value = InferenceEngine.State.Error(e)
+                throw e
+            }
+        }
+
+    override fun cancelGeneration() {
+        _cancelGeneration = true
+        runCatching { nativeCancelGeneration() }
+    }
+
+    override suspend fun resetConversation() =
+        withContext(llamaDispatcher) {
+            check(_state.value is InferenceEngine.State.ModelReady) {
+                "Cannot reset conversation in ${_state.value.javaClass.simpleName}!"
+            }
+            try {
+                _cancelGeneration = false
+                _readyForSystemPrompt = false
+                val result = nativeResetConversation()
+                if (result != 0) {
+                    throw IllegalStateException("Failed to reset conversation: $result")
+                }
+                _state.value = InferenceEngine.State.ModelReady
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to reset conversation", e)
+                _state.value = InferenceEngine.State.Error(e)
+                throw e
+            }
         }
 
     /**
@@ -230,29 +289,43 @@ internal class InferenceEngineImpl private constructor(
 
             processUserPrompt(message, predictLength).let { result ->
                 if (result != 0) {
-                    Log.e(TAG, "Failed to process user prompt: $result")
-                    return@flow
+                    if (_cancelGeneration) {
+                        Log.i(TAG, "User prompt processing cancelled.")
+                        _cancelGeneration = false
+                        _state.value = InferenceEngine.State.ModelReady
+                        return@flow
+                    }
+                    throw IllegalStateException("Failed to process user prompt: $result")
                 }
+            }
+            if (_cancelGeneration) {
+                Log.i(TAG, "Generation cancelled before first token.")
+                _cancelGeneration = false
+                _state.value = InferenceEngine.State.ModelReady
+                return@flow
             }
 
             Log.i(TAG, "User prompt processed. Generating assistant prompt...")
             _state.value = InferenceEngine.State.Generating
             while (!_cancelGeneration) {
-                generateNextToken()?.let { utf8token ->
-                    if (utf8token.isNotEmpty()) emit(utf8token)
-                } ?: break
+                val utf8token = generateNextToken() ?: break
+                if (utf8token.isNotEmpty()) emit(utf8token)
             }
             if (_cancelGeneration) {
                 Log.i(TAG, "Assistant generation aborted per requested.")
+                _cancelGeneration = false
             } else {
                 Log.i(TAG, "Assistant generation complete. Awaiting user prompt...")
             }
             _state.value = InferenceEngine.State.ModelReady
         } catch (e: CancellationException) {
             Log.i(TAG, "Assistant generation's flow collection cancelled.")
+            runCatching { nativeCancelGeneration() }
+            _cancelGeneration = false
             _state.value = InferenceEngine.State.ModelReady
             throw e
         } catch (e: Exception) {
+            _cancelGeneration = false
             Log.e(TAG, "Error during generation!", e)
             _state.value = InferenceEngine.State.Error(e)
             throw e
@@ -280,6 +353,7 @@ internal class InferenceEngineImpl private constructor(
      */
     override fun cleanUp() {
         _cancelGeneration = true
+        runCatching { nativeCancelGeneration() }
         runBlocking(llamaDispatcher) {
             when (val state = _state.value) {
                 is InferenceEngine.State.ModelReady -> {
